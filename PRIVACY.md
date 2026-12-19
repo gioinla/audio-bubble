@@ -2,7 +2,7 @@
 
 Audio Bubble has no analytics, telemetry, account, network requests, cloud service, or audio recording/export feature. It does not send messages or upload files.
 
-When the optional microphone meter is enabled and permission is granted, an AVAudioEngine input tap briefly examines audio buffers in memory to calculate the peak. It retains only a peak, callback timestamp, callback count, and an indication that a signal was observed. Buffers are not written to disk. Turning the meter off stops and discards the engine and clears this state. The app also reads device names, capabilities, sample rates, output volume and mute state from Core Audio.
+When the optional microphone meter is enabled and permission is granted, an input-only AudioQueue briefly examines audio buffers in memory to calculate the peak. It retains only a peak, callback timestamp, callback count, and an indication that a signal was observed. Buffers are not written to disk. Turning the meter off stops and disposes the input queue and clears this state. The app also reads device names, capabilities, sample rates, output volume and mute state from Core Audio.
 
 The meter preference and panel position live in normal local macOS preferences. Open at Login uses macOS Service Management. Device/volume writes happen only in response to selecting a device or dragging the output bar. Automatic recovery never chooses a device or changes gain/mute.
 

@@ -1,6 +1,6 @@
 # Input-only routing candidate — local, not released
 
-Version 1.0.2 / build 3. This branch is not a confirmed DJI fix and has not been installed or published. Website promotion is paused pending hardware acceptance.
+Version 1.0.2 / build 3. Installed for local testing on 2026-12-19, with a fresh microphone grant and a preserved rollback copy. This branch is not published and is not a confirmed DJI fix. Website promotion is paused pending hardware acceptance.
 
 ## Problem
 
@@ -21,7 +21,13 @@ The earlier source preview also had a reproducible safety gap: repeated configur
 
 Software tests pass, including the reproduced restart loop (20 starts before, three then paused after), output-only refreshes, delayed input readiness, callback heartbeat and peak handling, stale callbacks, fake input-queue setup/start/stop/disposal, injected failures and 100,000 simulated events.
 
-Read-only launch with the meter off opens no input stream. The installed app and system audio routes remain unchanged. These tests do not establish real Bluetooth or external-interface reliability.
+Built-in microphone capture passed on one Apple silicon Mac: fresh buffers and nonzero signal were observed, Core Audio reported input active and output inactive, meter off closed capture, and a same-build relaunch retained permission and resumed capture. The built-in speaker and alert routes stayed selected during those checks.
+
+A DJI connection then appeared and disappeared repeatedly. The candidate started capture three times and paused, as designed. Short-lived buffers arrived, but no nonzero signal was observed before disconnection. Bluetooth system logs reported transport sync timeouts and disconnection. After Audio Bubble was closed, the microphone was unavailable and a connection attempt did not succeed. This is insufficient to attribute the disconnection to a single client.
+
+On a later connection, the DJI supplied continuous silent buffers for about 96 seconds. One authorized output-only change from DJI to built-in speakers preserved the same capture session: no meter restart, Core Audio input active and Audio Bubble output inactive. Built-in speakers remained selected for roughly 39 seconds with DJI input, until the DJI disappeared; the app then followed the system's built-in microphone and resumed nonzero metering. Speakers remained selected afterward. This is a partial live routing check, not a completed repeated-switch or live-DJI-signal test. The user could not physically unmute/speak into the DJI for verification.
+
+No voice audio was saved. Final routes match the initial built-in input, speakers and alerts, with the meter enabled. Full DJI/speaker acceptance remains blocked on a stable connection and a live signal check.
 
 ## Required hardware acceptance
 

@@ -1,4 +1,17 @@
-# Audio Bubble 1.0.1-preview.1
+# Audio Bubble 1.0.2 local candidate
+
+App version 1.0.2 / build 3, 2026-12-19. Not published or approved for consumer distribution.
+
+- Replace the input/output engine graph with an input-only AudioQueue bound to the selected input UID.
+- Output-only changes and unrelated device-list changes no longer restart capture.
+- Settle input changes before starting. Notifications cannot bypass failure backoff.
+- Limit repeated starts to three in two minutes without sustained healthy buffers, then pause until the user turns the meter off/on.
+- Verify built-in microphone capture, meter-off stream closure and same-build permission continuity on one Mac.
+- Add input-queue lifecycle, callback, failure and restart-storm tests: 107,014 assertions, including 100,000 simulated events.
+
+The real DJI connection dropped repeatedly during testing. The retry limit worked; stable DJI capture and the MacBook-speaker switching scenario remain unverified. This is not a confirmed Bluetooth fix. No signed/notarized consumer download is available. See [DJI_ROUTING_FIX.md](DJI_ROUTING_FIX.md).
+
+## Previously published: 1.0.1-preview.1
 
 Audio Bubble by Gio · Sculptasonic Free Toys
 

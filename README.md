@@ -1,6 +1,6 @@
 # Audio Bubble by Gio
 
-### Sculptasonic Free Toys · 1.0.1 developer preview
+### Sculptasonic Free Toys · 1.0.2 local development candidate
 
 A tiny floating audio panel for Mac musicians and builders. See which mic and speakers the Mac is using, switch devices, adjust supported output volume, and keep an optional mic meter in view while making music or prompting by voice.
 
@@ -14,7 +14,7 @@ Part of **Sculptasonic Free Toys**: free, open-source tools for making things. M
 
 ## What you can try today
 
-This is a **source-only developer preview** for people comfortable building a small Swift Mac app. There is **no signed or notarized consumer download yet**. The recovery policy and controls have automated tests; new-build live microphone recovery across real hardware still needs testing. It is not a promise that every interface or Bluetooth setup will work.
+This is a **source-only development candidate** for people comfortable building a small Swift Mac app. There is **no signed or notarized consumer download yet**. Built-in microphone capture has been checked on one Mac. **DJI Bluetooth acceptance remains unresolved:** an initial connection dropped repeatedly, and the meter paused after three starts. A later connection delivered silent buffers and tolerated one output-only switch without a restart, but disappeared before the full acceptance test could finish. This version is not a confirmed fix for Bluetooth output switching. See [DJI_ROUTING_FIX.md](DJI_ROUTING_FIX.md) before trying it. The published 1.0.1 preview is older than this local candidate.
 
 Build locally with Apple's Command Line Tools or Xcode:
 
@@ -52,7 +52,7 @@ The microphone meter is input monitoring only. It never plays the microphone thr
 
 Device choices change the macOS defaults. Choosing an output also moves system alerts to that output, matching the original app behavior. Apps that follow those defaults can change with them. DAWs, browser recording sessions, and standalone tools may keep their own selected device: choose their routing inside those apps. Audio Bubble does not change a DAW's session, sample rate, channel mapping, buffer size, or per-app route.
 
-Enabling any microphone client can make Bluetooth audio use its call profile, depending on the device and OS. Audio Bubble does not control Bluetooth profiles. The meter follows the current default input; it never picks a substitute. Recovery also listens for output changes and checks for missing callbacks, because an output change can stop an input engine.
+Enabling any microphone client can make Bluetooth audio use its call profile, depending on the device and OS. Audio Bubble does not control Bluetooth profiles. The meter follows the current default input; it never picks a substitute. Capture uses an input-only AudioQueue. Output-only changes refresh the controls without restarting capture. Missing callbacks or changed input formats trigger bounded recovery. After three starts without sustained stability, the meter pauses; turn it off and back on to retry when the device is ready. Silence with arriving buffers does not trigger recovery.
 
 ## Build and test
 
