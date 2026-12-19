@@ -11,6 +11,21 @@ func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
 func action(_ p: inout MeterRecovery, _ t: Double, running: Bool = false, buffer: Double? = nil, permitted: Bool = true) -> MeterRecovery.Action {
     p.action(now: t, permitted: permitted, running: running, lastBuffer: buffer)
 }
+let laptopScreen = CGRect(x: 0, y: 0, width: 1440, height: 880)
+let secondScreen = CGRect(x: -1920, y: 0, width: 1920, height: 1080)
+let panel = CGRect(x: 100, y: 150, width: 260, height: 112)
+expect(PanelPlacement.visibleFrame(panel, screens: [laptopScreen]) == panel, "manual panel position stays put")
+let onExternal = CGRect(x: -1000, y: 600, width: 260, height: 112)
+expect(PanelPlacement.visibleFrame(onExternal, screens: [laptopScreen, secondScreen]) == onExternal, "panel stays on the chosen external screen")
+let returned = PanelPlacement.visibleFrame(onExternal, screens: [laptopScreen])
+expect(laptopScreen.contains(returned), "unplugged display brings panel onto remaining screen")
+for x in [-10000.0, -1, 100, 1400, 10000] {
+    for y in [-10000.0, -1, 100, 860, 10000] {
+        let placed = PanelPlacement.visibleFrame(CGRect(x: x, y: y, width: 260, height: 112), screens: [laptopScreen])
+        expect(laptopScreen.contains(placed), "panel header and close button remain reachable after display changes")
+    }
+}
+expect(PanelPlacement.visibleFrame(panel, screens: []) == panel, "temporary no-display state is harmless")
 var p = MeterRecovery()
 expect(action(&p, 0) == .none, "meter starts off")
 p.routeChanged(now: 0)
@@ -87,9 +102,9 @@ for interleaved in [false, true] {
     }
 }
 
-let devices = [AudioDevice(id: 1, name: "Built-in", hasInput: true, hasOutput: true),
-               AudioDevice(id: 2, name: "Bluetooth", hasInput: true, hasOutput: false),
-               AudioDevice(id: 3, name: "Virtual", hasInput: false, hasOutput: true)]
+let devices = [AudioDevice(id: 1, name: "Built-in", hasInput: true, hasOutput: true, uid: "fixture-built-in"),
+               AudioDevice(id: 2, name: "Bluetooth", hasInput: true, hasOutput: false, uid: "fixture-bluetooth"),
+               AudioDevice(id: 3, name: "Virtual", hasInput: false, hasOutput: true, uid: "fixture-virtual")]
 var writes: [(UInt32, UInt32)] = []
 let writer: (UInt32, UInt32) -> OSStatus = { writes.append(($0, $1)); return noErr }
 expect(CA.setDefault(2, input: true, devices: devices, write: writer) == nil, "valid input switch")
@@ -97,6 +112,10 @@ expect(writes.count == 1 && writes[0].0 == kAudioHardwarePropertyDefaultInputDev
 writes = []
 expect(CA.setDefault(3, input: false, devices: devices, write: writer) == nil, "valid virtual output")
 expect(writes.map { $0.0 } == [kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDefaultSystemOutputDevice], "output follows existing alert-output behavior")
+writes = []
+expect(CA.setDefault(2, input: true, expectedUID: "fixture-disconnected", devices: devices, write: writer) != nil && writes.isEmpty, "a reused device ID cannot redirect a stale click")
+expect(CA.setDefault(2, input: true, expectedUID: "", devices: devices, write: writer) != nil && writes.isEmpty, "missing device identity cannot redirect a click")
+expect(CA.setDefault(2, input: true, expectedUID: "fixture-bluetooth", devices: devices, write: writer) == nil && writes.count == 1, "matching identity permits one explicit selection")
 writes = []
 expect(CA.setDefault(999, input: true, devices: devices, write: writer) != nil && writes.isEmpty, "disappearing device cannot be selected")
 expect(CA.setDefault(2, input: false, devices: devices, write: writer) != nil && writes.isEmpty, "unsupported direction cannot be selected")
@@ -121,8 +140,12 @@ for step in 0..<20 {
     replay.routeChanged(now: t + 0.1)
 }
 expect(replayStarts == 3 && replay.isPaused, "route feedback stops after three attempts, not twenty")
-replay.routeChanged(now: 1000)
-expect(action(&replay, 1002) == .none, "device storms cannot unpause capture")
+replay.routeChanged(now: 40)
+expect(action(&replay, 41) == .none, "device storms cannot bypass cooldown")
+expect(action(&replay, 67) == .start, "cooldown retries automatically without an off/on toggle")
+replay.didStart(now: 67)
+replay.routeChanged(now: 68)
+expect(action(&replay, 70) == .none && replay.isPaused, "failed automatic probe returns to cooldown without a burst")
 replay.setEnabled(false, now: 1003)
 replay.setEnabled(true, now: 1004)
 expect(action(&replay, 1004) == .start, "explicit off/on permits a new attempt")
@@ -151,6 +174,52 @@ backoff.setEnabled(true, now: 0)
 for _ in 0..<6 { backoff.didFail(now: 0) }
 backoff.routeChanged(now: 1)
 expect(backoff.nextAttempt == 15, "route notifications cannot shorten failure backoff")
+
+var otherInput = MeterRecovery()
+_ = otherInput.observeInput(route, now: 0)
+otherInput.setEnabled(true, now: 0)
+for t in [0.0, 2, 4] {
+    expect(action(&otherInput, t) == .start, "initial device attempts")
+    otherInput.didStart(now: t)
+    otherInput.routeChanged(now: t + 0.1)
+}
+expect(action(&otherInput, 6) == .none && otherInput.isPaused, "unstable input enters cooldown")
+_ = otherInput.observeInput(MeterInputRoute(id: 30, uid: "healthy-built-in", sampleRate: 48000, channels: 1), now: 7)
+expect(action(&otherInput, 8) == .start, "new current input can recover while prior device cools down")
+otherInput.didStart(now: 8)
+otherInput.userSelectedInput(now: 9)
+expect(action(&otherInput, 10, running: true, buffer: 10) == .none, "explicit selection retains an already healthy stream")
+
+// Automatically changing device identities cannot bypass the global start limit.
+var identityStorm = MeterRecovery()
+identityStorm.setEnabled(true, now: 0)
+var recentStarts: [Double] = []
+for n in 0..<1800 {
+    let t = Double(n) * 2
+    _ = identityStorm.observeInput(MeterInputRoute(id: UInt32(n + 100), uid: "fixture-\(n)", sampleRate: 48000, channels: 1), now: t)
+    if action(&identityStorm, t + 1) == .start {
+        recentStarts.append(t + 1)
+        identityStorm.didStart(now: t + 1)
+    }
+    recentStarts.removeAll { t + 1 - $0 >= 120 }
+    expect(recentStarts.count <= 6, "one hour of changing identities never exceeds six automatic starts per two minutes")
+}
+var prolongedFailure = MeterRecovery()
+prolongedFailure.setEnabled(true, now: 0)
+var probeTimes: [Double] = []
+for n in 0..<3600 {
+    let t = Double(n)
+    if action(&prolongedFailure, t) == .start {
+        probeTimes.append(t)
+        prolongedFailure.didFail(now: t)
+    }
+}
+expect(probeTimes.count > 3 && probeTimes.count < 65, "failed input retries hands-free but slowly over an hour")
+for pair in zip(probeTimes.dropFirst(3), probeTimes.dropFirst(4)) {
+    expect(pair.1 - pair.0 >= 60, "later automatic probes are at least a minute apart")
+}
+prolongedFailure.setEnabled(false, now: 3601)
+expect(action(&prolongedFailure, 7200) == .none, "meter off cancels an automatic cooldown retry")
 
 // Exercise the real input-capture lifecycle against a fake AudioQueue boundary.
 final class FakeInputBackend: InputQueueBackend {

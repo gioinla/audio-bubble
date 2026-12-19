@@ -8,6 +8,7 @@ struct AudioDevice: Identifiable, Hashable {
     let name: String
     let hasInput: Bool
     let hasOutput: Bool
+    var uid: String = ""
 }
 
 enum CA {
@@ -36,7 +37,7 @@ enum CA {
             let o = channels(id, kAudioDevicePropertyScopeOutput) > 0
             // Hide private aggregate/tap devices with no name.
             guard !n.isEmpty, !n.hasPrefix("CADefaultDeviceAggregate"), i || o else { return nil }
-            return AudioDevice(id: id, name: n, hasInput: i, hasOutput: o)
+            return AudioDevice(id: id, name: n, hasInput: i, hasOutput: o, uid: uid(id))
         }.sorted { $0.id < $1.id }
     }
 
@@ -71,11 +72,16 @@ enum CA {
 
     // Optional adapters let tests exercise actual control logic without touching hardware.
     static func setDefault(_ id: AudioDeviceID, input: Bool,
+                           expectedUID: String? = nil,
                            devices: [AudioDevice]? = nil,
                            write: ((AudioObjectPropertySelector, AudioDeviceID) -> OSStatus)? = nil) -> String? {
-        guard (devices ?? allDevices()).contains(where: {
+        guard let target = (devices ?? allDevices()).first(where: {
             $0.id == id && (input ? $0.hasInput : $0.hasOutput)
         }) else { return "Device unavailable. Choose another device." }
+        // A menu may outlive a device. Never reinterpret a reused Core Audio ID as a new choice.
+        if let expectedUID, expectedUID.isEmpty || target.uid != expectedUID {
+            return "Device changed. Open the list and choose again."
+        }
         let set: (AudioObjectPropertySelector, AudioDeviceID) -> OSStatus = write ?? { selector, value in
             var a = addr(selector)
             var v = value

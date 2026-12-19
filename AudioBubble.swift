@@ -110,6 +110,11 @@ final class AudioModel: ObservableObject {
         for observer in workspaceObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
     }
 
+    func shutdown() {
+        timer?.invalidate()
+        stopEngine()
+    }
+
     func refresh() {
         let newDevices = CA.allDevices()
         let inventoryChanged = newDevices != devices
@@ -141,8 +146,12 @@ final class AudioModel: ObservableObject {
         if iv != inVolume { inVolume = iv }
     }
 
-    func pickOutput(_ d: AudioDevice) { controlError = CA.setDefault(d.id, input: false); refresh() }
-    func pickInput(_ d: AudioDevice) { controlError = CA.setDefault(d.id, input: true); refresh() }
+    func pickOutput(_ d: AudioDevice) { controlError = CA.setDefault(d.id, input: false, expectedUID: d.uid); refresh() }
+    func pickInput(_ d: AudioDevice) {
+        controlError = CA.setDefault(d.id, input: true, expectedUID: d.uid)
+        refresh()
+        if controlError == nil { recovery.userSelectedInput(now: now) }
+    }
     func setOutVolume(_ v: Float) {
         guard outVolumeWritable else { return }
         controlError = CA.setVolume(outputID, input: false, v) ? nil : "Volume could not be changed."
@@ -154,12 +163,11 @@ final class AudioModel: ObservableObject {
         guard meterOn else { return }
         stopEngine()
         recovery.routeChanged(now: now)
-        meterStatus = recovery.isPaused ? "meter paused" : "reconnecting"
+        meterStatus = recovery.isPaused ? "waiting for input" : "reconnecting"
     }
 
     private func checkMeter() {
         guard meterOn, !sleeping else { return }
-        if recovery.isPaused { meterStatus = "meter paused"; return }
         let permission = AVCaptureDevice.authorizationStatus(for: .audio)
         guard permission == .authorized else {
             meterStatus = permission == .notDetermined ? "allow microphone" : "mic access needed"
@@ -180,6 +188,7 @@ final class AudioModel: ObservableObject {
         }
         let health = samples.read()
         if health.lastBuffer.map({ now - $0 < 3 }) == true { meterStatus = "" }
+        let wasPaused = recovery.isPaused
         switch recovery.action(now: now, permitted: true, running: engine?.isRunning ?? false,
                                lastBuffer: health.lastBuffer, inputReady: inputID != 0 && inputChannels > 0 && inRate > 0) {
         case .none: break
@@ -191,9 +200,9 @@ final class AudioModel: ObservableObject {
             meterStatus = "reconnecting"
         }
         if recovery.isPaused {
-            stopEngine()
-            meterStatus = "meter paused"
-            NSLog("Audio Bubble meter: paused after repeated input failures; toggle off/on to retry")
+            if engine != nil { stopEngine() }
+            meterStatus = "waiting for input"
+            if !wasPaused { NSLog("Audio Bubble meter: input unstable; backing off before an automatic retry") }
         }
         if diagnostics && now - lastDiagnostic >= 15 {
             lastDiagnostic = now
@@ -296,16 +305,6 @@ struct DeviceRow: View {
     let iconHelp: String
     let bar: AnyView
 
-    func showMenu() {
-        let m = NSMenu()
-        for d in devices {
-            let item = ClosureMenuItem(title: d.name) { pick(d) }
-            item.state = d.id == current ? .on : .off
-            m.addItem(item)
-        }
-        m.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
-    }
-
     var body: some View {
         HStack(spacing: 8) {
             Button(action: { iconTap?() }) {
@@ -319,29 +318,49 @@ struct DeviceRow: View {
             .help(iconHelp)
 
             VStack(alignment: .leading, spacing: 4) {
-                Button(action: showMenu) {
-                    HStack(spacing: 4) {
+                HStack(spacing: 4) {
+                    Menu {
+                        ForEach(devices) { d in
+                            Button { pick(d) } label: {
+                                if d.id == current { Label(d.name, systemImage: "checkmark") }
+                                else { Text(d.name) }
+                            }
+                        }
+                        if devices.isEmpty { Text("No devices available") }
+                    } label: {
                         Text(name)
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(.white)
                             .lineLimit(1)
                             .truncationMode(.tail)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 8, weight: .bold))
-                            .foregroundStyle(.white.opacity(0.5))
-                        Spacer(minLength: 0)
-                        Text(detail)
-                            .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                            .foregroundStyle(.white.opacity(0.45))
                     }
-                    .contentShape(Rectangle())
+                    .menuStyle(.borderlessButton)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityLabel(icon == "speaker.wave.2.fill" || icon == "speaker.slash.fill" ? "Output device" : "Input device")
+                    .help("Click to switch")
+                    Text(detail)
+                        .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.70))
+                        .fixedSize()
                 }
-                .buttonStyle(.plain)
-                .help("Click to switch")
                 bar
             }
         }
     }
+}
+
+// A dedicated native drag surface works independently of SwiftUI controls below it.
+struct PanelDragHandle: NSViewRepresentable {
+    final class HandleView: NSView {
+        override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+        override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
+    }
+    func makeNSView(context: Context) -> HandleView {
+        let view = HandleView()
+        view.toolTip = "Drag to move Audio Bubble"
+        return view
+    }
+    func updateNSView(_ view: HandleView, context: Context) {}
 }
 
 struct OverlayView: View {
@@ -351,6 +370,30 @@ struct OverlayView: View {
 
     var body: some View {
         VStack(spacing: 9) {
+            HStack(spacing: 6) {
+                ZStack(alignment: .leading) {
+                    PanelDragHandle()
+                    HStack(spacing: 6) {
+                        Image(systemName: "line.3.horizontal")
+                        Text("Audio Bubble").fontWeight(.semibold)
+                    }
+                    .font(.system(size: 10))
+                    .foregroundStyle(.white.opacity(0.72))
+                    .allowsHitTesting(false)
+                }
+                .frame(height: 20)
+                .accessibilityLabel("Move Audio Bubble")
+                Button { NSApplication.shared.terminate(nil) } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.78))
+                        .frame(width: 22, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Quit Audio Bubble")
+                .accessibilityLabel("Quit Audio Bubble")
+            }
             DeviceRow(
                 icon: model.outMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
                 tint: Color(red: 0.38, green: 0.85, blue: 0.62),
@@ -372,7 +415,7 @@ struct OverlayView: View {
                 current: model.inputID,
                 pick: model.pickInput,
                 iconTap: { model.meterOn.toggle() },
-                iconHelp: model.meterStatus == "meter paused" ? "Paused after repeated input changes. Turn the meter off and back on to retry." : (model.meterOn ? "Turn mic meter off" : "Turn mic meter on"),
+                iconHelp: model.meterStatus == "waiting for input" ? "Input unavailable or unstable. The meter will retry automatically." : (model.meterOn ? "Turn mic meter off" : "Turn mic meter on"),
                 bar: AnyView(LevelBar(value: model.micLevel, peak: model.meterOn ? model.micPeak : nil,
                                       tint: Color(red: 1.0, green: 0.62, blue: 0.30))
                     .opacity(model.meterOn ? 1 : 0.35))
@@ -389,13 +432,12 @@ struct OverlayView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .frame(width: 260)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color(red: 0.09, green: 0.09, blue: 0.10).opacity(0.92))
-        )
+        .background(Color.black.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .preferredColorScheme(.dark)
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
+                .strokeBorder(Color.white.opacity(0.24), lineWidth: 1)
         )
     }
 }
@@ -430,6 +472,7 @@ final class OverlayPanel: NSPanel {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var panel: OverlayPanel!
     let model = AudioModel()
+    private var screenObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ n: Notification) {
         let host = NSHostingView(rootView: OverlayView(model: model))
@@ -451,8 +494,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let f = s.visibleFrame
             panel.setFrameOrigin(NSPoint(x: f.maxX - host.fittingSize.width - 16, y: f.maxY - host.fittingSize.height - 16))
         }
+        // Keep the saved top edge, but fit new controls rather than restoring an obsolete height.
+        let top = panel.frame.maxY
+        panel.setContentSize(host.fittingSize)
+        panel.setFrameOrigin(NSPoint(x: panel.frame.minX, y: top - panel.frame.height))
+        keepPanelVisible()
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.keepPanelVisible() }
         host.menu = makeMenu()
         panel.orderFrontRegardless()
+    }
+
+    private func keepPanelVisible() {
+        panel.setFrame(PanelPlacement.visibleFrame(panel.frame, screens: NSScreen.screens.map(\.visibleFrame)), display: true)
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        model.shutdown()
+        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
     }
 
     func makeMenu() -> NSMenu {
@@ -518,12 +578,27 @@ if let i = CommandLine.arguments.firstIndex(of: "--snapshot"), i + 1 < CommandLi
                     .font(.system(size: 10, weight: .medium)).foregroundStyle(.white)
             }
         }.padding(20).background(Color.gray)
-        let r = ImageRenderer(content: content)
-        r.scale = 2
-        if let img = r.nsImage, let tiff = img.tiffRepresentation,
-           let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
-            try? png.write(to: URL(fileURLWithPath: CommandLine.arguments[i + 1]))
+        // ImageRenderer omits AppKit-backed menus and drag handles. Render the actual hosting view.
+        _ = NSApplication.shared
+        let host = NSHostingView(rootView: content)
+        let size = host.fittingSize
+        let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -10000, y: -10000), size: size),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        host.layoutSubtreeIfNeeded()
+        if let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2),
+            pixelsHigh: Int(size.height * 2), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+            isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) {
+            bitmap.size = size
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            if let png = bitmap.representation(using: .png, properties: [:]) {
+                try? png.write(to: URL(fileURLWithPath: CommandLine.arguments[i + 1]))
+            }
         }
+        window.close()
         print("out:", model.outputName, model.outVolume ?? -1, "in:", model.inputName, "outputs:", model.outputs.count, "inputs:", model.inputs.count)
     }
     exit(0)

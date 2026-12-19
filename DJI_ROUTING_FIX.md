@@ -1,6 +1,6 @@
-# Input-only routing candidate — local, not released
+# Input-only routing investigation
 
-Version 1.0.2 / build 3. Installed for local testing on 2026-12-19, with a fresh microphone grant and a preserved rollback copy. This branch is not published and is not a confirmed DJI fix. Website promotion is paused pending hardware acceptance.
+The input-only change was first tested in version 1.0.2 / build 3 on 2026-12-19, with a fresh microphone grant and a preserved rollback copy. Version 1.0.4 retains that capture backend and adds automatic cooldown probes, native controls and a draggable translucent panel. The built-in Mac setup is the initial acceptance target. This is not a confirmed fix for every DJI or Bluetooth configuration.
 
 ## Problem
 
@@ -13,7 +13,7 @@ The earlier source preview also had a reproducible safety gap: repeated configur
 - Replace AVAudioEngine's default input/output graph with an AudioQueue input capture bound to the current input device UID. The capture API has no output queue and no system-default setters.
 - Do not restart capture for output-only changes or unrelated device-list refreshes. Monitor input identity, sample rate/channels, stream-running state and delivered buffers.
 - Wait for input changes to settle. Device notifications cannot shorten an existing failure retry deadline.
-- Limit repeated input starts to three in two minutes without a minute of stable buffers. Then pause the meter, preserve its setting and require explicit off/on to retry. Device notifications cannot unpause it.
+- Limit repeated starts for one input to three without a minute of stable buffers. Build 3 then required an explicit retry. Build 5 instead waits at least a minute and makes single automatic probes, with a global six-start/two-minute limit. Device notifications cannot bypass cooldowns. A different current input can recover separately.
 - Input unavailable: wait without opening a queue or consuming capture attempts. Silence with callbacks stays healthy.
 - Keep output selection user-controlled. No automatic route rewrites or persistent output locks were added.
 
@@ -39,4 +39,4 @@ With no important call or recording active and permission granted to the candida
 4. Repeat a bounded number of explicit speaker choices and meter toggles, including an output-only change. Watch defaults, capture counts, reconnects and timeouts. Stop immediately if routing starts oscillating.
 5. Compare meter-off and app-closed behavior if any problem remains. Do not assume Audio Bubble caused a system-wide reconnect solely because it also reacted to it.
 
-Do not replace the published preview or promote the website as working until this acceptance test passes. No microphone recording is needed.
+Do not describe DJI reliability or broad interface compatibility as verified until the relevant acceptance tests pass. The user subsequently reported a depleted DJI battery and chose built-in Mac input/output as the first supported test target. No microphone recording is needed.

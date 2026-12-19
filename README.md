@@ -1,6 +1,6 @@
 # Audio Bubble by Gio
 
-### Sculptasonic Free Toys · 1.0.2 local development candidate
+### Sculptasonic Free Toys · 1.0.4 developer preview
 
 A tiny floating audio panel for Mac musicians and builders. See which mic and speakers the Mac is using, switch devices, adjust supported output volume, and keep an optional mic meter in view while making music or prompting by voice.
 
@@ -14,7 +14,7 @@ Part of **Sculptasonic Free Toys**: free, open-source tools for making things. M
 
 ## What you can try today
 
-This is a **source-only development candidate** for people comfortable building a small Swift Mac app. There is **no signed or notarized consumer download yet**. Built-in microphone capture has been checked on one Mac. **DJI Bluetooth acceptance remains unresolved:** an initial connection dropped repeatedly, and the meter paused after three starts. A later connection delivered silent buffers and tolerated one output-only switch without a restart, but disappeared before the full acceptance test could finish. This version is not a confirmed fix for Bluetooth output switching. See [DJI_ROUTING_FIX.md](DJI_ROUTING_FIX.md) before trying it. The published 1.0.1 preview is older than this local candidate.
+This is a **source-only developer preview** for people comfortable building a small Swift Mac app. There is **no signed or notarized consumer download yet**. The first acceptance target is the Mac's built-in microphone and speakers, checked on one Mac. Other available devices appear in the same selectors; broad hardware compatibility remains unverified. **DJI Bluetooth acceptance is partial:** a connection delivered silent buffers and tolerated one output-only switch without a restart, but disconnected before the full test could finish. The microphone's battery was subsequently reported depleted. See [DJI_ROUTING_FIX.md](DJI_ROUTING_FIX.md) for the precise observations. Version 1.0.4 replaces the earlier 1.0.1 source preview.
 
 Build locally with Apple's Command Line Tools or Xcode:
 
@@ -42,7 +42,7 @@ This is an experimental community preview, provided as-is. There is no promised 
 - Click an input or output name to select a device for the Mac.
 - Drag the green output bar to adjust volume when the device supports it. A dim bar means use the device's own controls.
 - Click the orange microphone icon to turn the meter on or off. Microphone permission is requested only when you enable the meter. The meter starts off on first use.
-- Drag the panel background to move it. Its position and meter preference are saved locally.
+- Drag the top grab bar to move the panel. Click × to quit. Its position and meter preference are saved locally. If an external screen disappears, the panel returns to a visible screen.
 - Right-click the panel for Open at Login, Sound Settings, Audio MIDI Setup, and Quit.
 - If a control fails, an orange message appears on the panel; click it to dismiss.
 
@@ -52,7 +52,11 @@ The microphone meter is input monitoring only. It never plays the microphone thr
 
 Device choices change the macOS defaults. Choosing an output also moves system alerts to that output, matching the original app behavior. Apps that follow those defaults can change with them. DAWs, browser recording sessions, and standalone tools may keep their own selected device: choose their routing inside those apps. Audio Bubble does not change a DAW's session, sample rate, channel mapping, buffer size, or per-app route.
 
-Enabling any microphone client can make Bluetooth audio use its call profile, depending on the device and OS. Audio Bubble does not control Bluetooth profiles. The meter follows the current default input; it never picks a substitute. Capture uses an input-only AudioQueue. Output-only changes refresh the controls without restarting capture. Missing callbacks or changed input formats trigger bounded recovery. After three starts without sustained stability, the meter pauses; turn it off and back on to retry when the device is ready. Silence with arriving buffers does not trigger recovery.
+Audio Bubble is a remote for the current system choices. Only an explicit device selection writes an input/output choice, once. It saves no preferred device and never keeps reapplying a previous route. A disappeared or replaced device is rejected, including when a stale menu item has the same numeric ID as a different device. The panel reflects the actual system defaults afterward. It cannot prevent macOS, a driver, or another app from changing them.
+
+Enabling any microphone client can make Bluetooth audio use its call profile, depending on the device and OS. Audio Bubble does not control Bluetooth profiles. The meter follows the current default input; it never picks a substitute. Capture uses an input-only AudioQueue. Output-only changes refresh the controls without restarting capture. Missing callbacks or changed input formats trigger bounded recovery. After three starts without sustained stability, that input enters a cooldown of at least a minute, then gets one automatic probe at a time. A different current input has separate recovery history; a global limit prevents changing device identities from causing a restart storm. A minute of healthy buffers restores normal recovery. Turning the meter off cancels all capture and retries. Silence with arriving buffers does not trigger recovery.
+
+Device capabilities are read from Core Audio as the setup changes; the app does not scan plug-ins or learn routes from microphone content. Recovery history stays in memory and never becomes a saved device preference. The translucent panel remains usable while a device waits to recover.
 
 ## Build and test
 

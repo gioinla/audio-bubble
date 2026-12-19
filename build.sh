@@ -8,7 +8,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 STAGING=$(mktemp -d "${TMPDIR:-/tmp}/audiobubble-build.XXXXXX")
 trap 'rm -rf "$STAGING"' EXIT
 cp AudioBubble.swift "$STAGING/main.swift"
-swiftc -O -warnings-as-errors -swift-version 5 "$STAGING/main.swift" MeterRecovery.swift MeterDSP.swift AudioDevices.swift InputQueueCapture.swift \
+swiftc -O -warnings-as-errors -swift-version 5 "$STAGING/main.swift" MeterRecovery.swift MeterDSP.swift AudioDevices.swift InputQueueCapture.swift PanelPlacement.swift \
   -o "$APP/Contents/MacOS/AudioBubble" -target "${ARCH:-arm64}-apple-macos14.0" \
   -framework AudioToolbox -framework CoreAudio -framework AVFoundation -framework ServiceManagement
 cp Info.plist "$APP/Contents/Info.plist"

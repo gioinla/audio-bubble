@@ -1,4 +1,26 @@
-# Audio Bubble 1.0.2 local candidate
+# Audio Bubble 1.0.4 developer preview
+
+App version 1.0.4 / build 5, 2026-12-19. Source builds only; no signed/notarized consumer download.
+
+- Add an explicit native grab bar and a visible × to quit. Preserve position, fit the current panel height, and bring the panel onto a remaining screen after display changes.
+- Use a translucent native material with a light border while keeping device names and statuses readable.
+- Recover hands-free after repeated input failures: device-specific cooldowns and single automatic probes, with a global start limit to prevent identity/reconnect storms.
+- Keep user routing explicit. Neither capture recovery nor display/UI changes select audio devices.
+- Preserve native anchored selectors, stale-device identity checks, input-only capture, off-means-no-capture and permission handling.
+- Render safe generic previews through the native hosting view so menus and drag controls appear accurately.
+- 108,903 assertions, including deterministic stress, long failure/identity storms and simulated display changes.
+
+## Previous local candidate: 1.0.3
+
+App version 1.0.3 / build 4, 2026-12-19. Local development only.
+
+- Use native anchored device menus for input and output.
+- Validate the stable device identity before accepting a selection, so a stale menu cannot select a different device that reused its numeric ID.
+- Retain the input-only capture and bounded recovery from build 3. No saved device preference, automatic route writes or output lock.
+- Establish built-in Mac microphone and speakers as the initial acceptance target. Wider device and OS coverage remains unverified.
+- 107,017 automated assertions pass, including 100,000 simulated events and new stale-selection cases.
+
+## Previous local candidate: 1.0.2
 
 App version 1.0.2 / build 3, 2026-12-19. Not published or approved for consumer distribution.
 
