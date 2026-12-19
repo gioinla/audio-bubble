@@ -40,8 +40,10 @@ enum CA {
         }.sorted { $0.id < $1.id }
     }
 
-    static func name(_ id: AudioDeviceID) -> String {
-        var a = addr(kAudioObjectPropertyName)
+    static func name(_ id: AudioDeviceID) -> String { stringProperty(id, kAudioObjectPropertyName) }
+    static func uid(_ id: AudioDeviceID) -> String { stringProperty(id, kAudioDevicePropertyDeviceUID) }
+    private static func stringProperty(_ id: AudioDeviceID, _ selector: AudioObjectPropertySelector) -> String {
+        var a = addr(selector)
         var cf: Unmanaged<CFString>?
         var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
         guard AudioObjectGetPropertyData(id, &a, 0, nil, &size, &cf) == noErr, let s = cf?.takeRetainedValue() else { return "" }
@@ -153,7 +155,7 @@ enum CA {
         var r = Float64(0)
         var size = UInt32(MemoryLayout<Float64>.size)
         AudioObjectGetPropertyData(id, &a, 0, nil, &size, &r)
-        return r
+        return r.isFinite && r > 0 ? r : 0
     }
 }
 

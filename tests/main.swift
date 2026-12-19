@@ -1,6 +1,7 @@
 import Foundation
 import CoreAudio
 import AVFoundation
+import AudioToolbox
 
 var checks = 0
 func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
@@ -29,10 +30,11 @@ for time in stride(from: 16.0, to: 80.0, by: 0.5) {
 }
 expect(action(&p, 83.1, running: true, buffer: 80) == .recover, "stalled running engine detected")
 expect(action(&p, 80, running: false, buffer: 80) == .recover, "stopped engine detected despite fresh buffer")
-p.routeChanged(now: 80) // Includes output-only events with unchanged input.
+p.routeChanged(now: 80) // Input reconfiguration needs a stable interval.
 for time in stride(from: 80.0, through: 80.4, by: 0.01) { p.routeChanged(now: time) }
 expect(action(&p, 80.49) == .none, "notification burst settles")
-expect(action(&p, 80.5) == .start, "notification storm cannot postpone forever")
+expect(action(&p, 81.39) == .none, "wait until the last route notification settles")
+expect(action(&p, 81.5) == .start, "restart once the input has settled")
 p.setEnabled(false, now: 80.5)
 expect(action(&p, 100) == .none, "off cancels pending retry and delayed permission completion")
 p.setEnabled(true, now: 0)
@@ -108,6 +110,124 @@ expect(!CA.setVolume(1, input: false, .nan, elements: [0], write: volumeWriter) 
 expect(CA.setVolume(1, input: false, 1.5, elements: [1,2,3,4,5,6,7,8], write: volumeWriter), "all writable channels supported")
 expect(volumeWrites == Array(repeating: 1, count: 8), "volume clamps to safe scalar bounds")
 expect(!CA.setVolume(1, input: false, 0.5, elements: [1,2], write: { el, _ in el == 1 ? 0 : -1 }), "partial volume failure surfaced")
+
+// Reproduce the previous event-loop failure: reconfiguration bypassed retry backoff.
+var replay = MeterRecovery()
+replay.setEnabled(true, now: 0)
+var replayStarts = 0
+for step in 0..<20 {
+    let t = Double(step) * 2
+    if action(&replay, t) == .start { replayStarts += 1; replay.didStart(now: t) }
+    replay.routeChanged(now: t + 0.1)
+}
+expect(replayStarts == 3 && replay.isPaused, "route feedback stops after three attempts, not twenty")
+replay.routeChanged(now: 1000)
+expect(action(&replay, 1002) == .none, "device storms cannot unpause capture")
+replay.setEnabled(false, now: 1003)
+replay.setEnabled(true, now: 1004)
+expect(action(&replay, 1004) == .start, "explicit off/on permits a new attempt")
+expect(action(&replay, 1004) == .none, "start request consumed before completion")
+
+var inputPolicy = MeterRecovery()
+let route = MeterInputRoute(id: 20, uid: "synthetic-input", sampleRate: 48000, channels: 2)
+_ = inputPolicy.observeInput(route, now: 0)
+inputPolicy.setEnabled(true, now: 0)
+expect(action(&inputPolicy, 0) == .start, "first input start")
+inputPolicy.didStart(now: 0)
+for t in 1...1000 {
+    expect(!inputPolicy.observeInput(route, now: Double(t)), "output or device-list refresh leaves unchanged input alone")
+    expect(action(&inputPolicy, Double(t), running: true, buffer: Double(t)) == .none, "healthy capture survives output-only refreshes")
+}
+expect(inputPolicy.observeInput(MeterInputRoute(id: 21, uid: "synthetic-input", sampleRate: 16000, channels: 1), now: 1001), "reconnected input and changed format are noticed")
+var unavailable = MeterRecovery()
+unavailable.setEnabled(true, now: 0)
+for t in 0..<1000 {
+    expect(unavailable.action(now: Double(t), permitted: true, running: false, lastBuffer: nil, inputReady: false) == .none, "missing Bluetooth input does not open capture")
+}
+expect(!unavailable.isPaused, "missing device does not consume capture attempts")
+expect(action(&unavailable, 1000) == .start, "delayed availability can recover")
+var backoff = MeterRecovery()
+backoff.setEnabled(true, now: 0)
+for _ in 0..<6 { backoff.didFail(now: 0) }
+backoff.routeChanged(now: 1)
+expect(backoff.nextAttempt == 15, "route notifications cannot shorten failure backoff")
+
+// Exercise the real input-capture lifecycle against a fake AudioQueue boundary.
+final class FakeInputBackend: InputQueueBackend {
+    var events: [String] = []
+    var failAt: String?
+    var active = false
+    var callback: AudioQueueInputCallback?
+    var context: UnsafeMutableRawPointer?
+    let handle = OpaquePointer(bitPattern: 1)!
+    func result(_ operation: String) -> OSStatus { events.append(operation); return failAt == operation ? -1 : 0 }
+    func create(_ format: inout AudioStreamBasicDescription, context: UnsafeMutableRawPointer,
+                callback: AudioQueueInputCallback, queue: inout AudioQueueRef?) -> OSStatus {
+        self.callback = callback; self.context = context
+        expect(format.mFormatID == kAudioFormatLinearPCM && format.mBitsPerChannel == 32, "input requests Float32 PCM")
+        let status = result("create")
+        if status == 0 { queue = handle }
+        return status
+    }
+    func selectInput(_ queue: AudioQueueRef, uid: CFString) -> OSStatus {
+        expect(uid as String == "synthetic-input", "capture selects the requested input UID")
+        return result("select-input")
+    }
+    func prepare(_ queue: AudioQueueRef, bytes: UInt32) -> OSStatus { result("prepare") }
+    func start(_ queue: AudioQueueRef) -> OSStatus { let r = result("start-input"); active = r == 0; return r }
+    func enqueue(_ queue: AudioQueueRef, buffer: AudioQueueBufferRef) -> OSStatus { result("enqueue") }
+    func running(_ queue: AudioQueueRef) -> Bool { active }
+    func stop(_ queue: AudioQueueRef) { events.append("stop-input"); active = false }
+    func dispose(_ queue: AudioQueueRef) { events.append("dispose") }
+}
+for failure in [nil, "create", "select-input", "prepare", "start-input"] as [String?] {
+    let backend = FakeInputBackend(); backend.failAt = failure
+    let capture = InputQueueCapture(backend: backend)
+    let values = MeterSamples(); let token = values.reset()
+    do {
+        try capture.start(uid: "synthetic-input", sampleRate: 48000, channels: 2, samples: values, token: token)
+        expect(failure == nil, "injected setup failure must throw")
+        expect(capture.isRunning, "successful input runs")
+        let count = backend.events.count
+        try capture.start(uid: "synthetic-input", sampleRate: 48000, channels: 2, samples: values, token: token)
+        expect(backend.events.count == count, "duplicate start is idempotent")
+        expect(backend.events == ["create", "select-input", "prepare", "start-input"], "select input before starting; no output operation")
+    } catch { expect(failure != nil, "only injected failure throws") }
+    capture.stop(); capture.stop()
+    expect(!capture.isRunning, "stop closes capture")
+    expect(backend.events.filter { $0 == "dispose" }.count == (failure == "create" ? 0 : 1), "each allocated input disposed exactly once on success or failure")
+    if failure != "create" { expect(Array(backend.events.suffix(2)) == ["stop-input", "dispose"], "stop before disposal") }
+}
+let interleaved: [Float] = [0, 0.2, -.infinity, .nan, -0.8, 0.4]
+expect(interleaved.withUnsafeBufferPointer { MeterDSP.peakInterleaved($0.baseAddress!, count: $0.count) } == 0.8, "input queue PCM peak handles channels and nonfinite values")
+
+// Deliver generated samples through the actual queue callback, never a microphone.
+let callbackBackend = FakeInputBackend()
+let callbackCapture = InputQueueCapture(backend: callbackBackend)
+let callbackSamples = MeterSamples()
+let callbackToken = callbackSamples.reset()
+try callbackCapture.start(uid: "synthetic-input", sampleRate: 48000, channels: 2,
+                          samples: callbackSamples, token: callbackToken)
+var generated: [Float] = [0, 0, 0, 0]
+generated.withUnsafeMutableBufferPointer { floats in
+    var buffer = AudioQueueBuffer(mAudioDataBytesCapacity: 16, mAudioData: floats.baseAddress!,
+        mAudioDataByteSize: 16, mUserData: nil, mPacketDescriptionCapacity: 0,
+        mPacketDescriptions: nil, mPacketDescriptionCount: 0)
+    var stamp = AudioTimeStamp()
+    callbackBackend.callback!(callbackBackend.context, callbackBackend.handle, &buffer, &stamp, 2, nil)
+    expect(callbackSamples.read().count == 1 && callbackSamples.read().peak == 0, "silent queue callback is healthy")
+    floats[3] = -0.65
+    callbackBackend.callback!(callbackBackend.context, callbackBackend.handle, &buffer, &stamp, 2, nil)
+    expect(callbackSamples.read().count == 2 && callbackSamples.read().peak == 0.65, "actual callback meters all input channels")
+    _ = callbackSamples.reset()
+    callbackBackend.callback!(callbackBackend.context, callbackBackend.handle, &buffer, &stamp, 2, nil)
+    expect(callbackSamples.read().count == 0, "invalidated callback cannot restore old meter data")
+    callbackBackend.failAt = "enqueue"
+    callbackBackend.callback!(callbackBackend.context, callbackBackend.handle, &buffer, &stamp, 2, nil)
+    expect(!callbackCapture.isRunning, "failed buffer requeue is visible to recovery")
+}
+callbackCapture.stop()
+expect(callbackBackend.events.filter { $0 == "dispose" }.count == 1, "callback failure disposes once")
 
 // Deterministic event stress: fake engine lifecycle, no hardware or permission APIs.
 var rng: UInt64 = 42

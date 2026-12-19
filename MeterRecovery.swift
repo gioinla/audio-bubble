@@ -1,5 +1,13 @@
 import Foundation
 
+// The capture route deliberately excludes every output-device property.
+struct MeterInputRoute: Equatable {
+    let id: UInt32
+    let uid: String
+    let sampleRate: Double
+    let channels: Int
+}
+
 // Hardware-free scheduling policy. All calls are made on the main thread.
 struct MeterRecovery {
     enum Action { case none, start, recover }
@@ -8,21 +16,33 @@ struct MeterRecovery {
     private(set) var startedAt: TimeInterval?
     private(set) var failures = 0
     private var healthySince: TimeInterval?
+    private var attempts: [TimeInterval] = []
+    private(set) var isPaused = false
+    private var inputRoute: MeterInputRoute?
+
+    mutating func observeInput(_ route: MeterInputRoute, now: TimeInterval) -> Bool {
+        guard inputRoute != route else { return false }
+        inputRoute = route
+        routeChanged(now: now)
+        return true
+    }
 
     mutating func setEnabled(_ value: Bool, now: TimeInterval) {
         enabled = value
+        isPaused = false
+        attempts = []
         failures = 0
         startedAt = nil
         healthySince = nil
         nextAttempt = value ? now : nil
     }
 
-    // Keep the first deadline in a burst; repeated notifications must not starve recovery.
+    // Wait for the route to settle; device notifications must not bypass failure backoff.
     mutating func routeChanged(now: TimeInterval) {
-        guard enabled else { return }
+        guard enabled, !isPaused else { return }
         startedAt = nil
         healthySince = nil
-        nextAttempt = min(nextAttempt ?? (now + 0.5), now + 0.5)
+        nextAttempt = max(nextAttempt ?? 0, now + 1)
     }
 
     mutating func didStart(now: TimeInterval) {
@@ -34,27 +54,38 @@ struct MeterRecovery {
     mutating func didFail(now: TimeInterval) {
         startedAt = nil
         healthySince = nil
-        guard enabled else { nextAttempt = nil; return }
+        guard enabled, !isPaused else { nextAttempt = nil; return }
         let delays: [TimeInterval] = [0.5, 1, 2, 4, 8, 15]
         nextAttempt = now + delays[min(failures, delays.count - 1)]
         failures = min(failures + 1, delays.count)
     }
 
     mutating func action(now: TimeInterval, permitted: Bool, running: Bool,
-                         lastBuffer: TimeInterval?) -> Action {
-        guard enabled, permitted else { return .none }
+                         lastBuffer: TimeInterval?, inputReady: Bool = true) -> Action {
+        guard enabled, permitted, !isPaused else { return .none }
         if let startedAt {
             // Health depends on delivered buffers, never their amplitude: silence is healthy.
-            if !running || (lastBuffer.map { now - $0 > 3 } ?? (now - startedAt > 5)) {
+            if (!running && (lastBuffer != nil || now - startedAt > 5)) ||
+                (lastBuffer.map { now - $0 > 3 } ?? (now - startedAt > 5)) {
                 return .recover
             }
             if lastBuffer != nil {
                 if healthySince == nil { healthySince = now }
                 if now - (healthySince ?? now) >= 10 { failures = 0 }
+                if now - (healthySince ?? now) >= 60 { attempts = [] }
             }
             return .none
         }
-        return nextAttempt.map { now >= $0 ? .start : .none } ?? .none
+        guard inputReady, let deadline = nextAttempt, now >= deadline else { return .none }
+        attempts.removeAll { now - $0 >= 120 }
+        guard attempts.count < 3 else {
+            isPaused = true
+            nextAttempt = nil
+            return .none
+        }
+        attempts.append(now)
+        nextAttempt = nil // Consume the start request, even before its completion.
+        return .start
     }
 }
 

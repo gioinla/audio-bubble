@@ -19,7 +19,6 @@ final class AudioModel: ObservableObject {
     @Published var controlError: String?
     @Published var meterStatus = ""
     private var inputChannels = 0
-    private var outputChannels = 0
     @Published var inVolume: Float? = nil
     @Published var outRate: Double = 0
     @Published var inRate: Double = 0
@@ -39,12 +38,11 @@ final class AudioModel: ObservableObject {
 
     private let previewOnly: Bool
     private let queue = DispatchQueue.main
-    private var engine: AVAudioEngine?
+    private var engine: InputQueueCapture?
     private var timer: Timer?
     private var recovery = MeterRecovery()
     private let samples = MeterSamples()
     private var meterTimer: Timer?
-    private var engineObserver: NSObjectProtocol?
     private var hardwareListener: AudioObjectPropertyListenerBlock?
     private var workspaceObservers: [NSObjectProtocol] = []
     private var permissionRequestPending = false
@@ -67,13 +65,10 @@ final class AudioModel: ObservableObject {
         self.previewOnly = previewOnly
         guard !previewOnly else { return } // Synthetic UI rendering: no device reads, capture or preferences.
         refresh()
-        let listener: AudioObjectPropertyListenerBlock = { [weak self] count, addresses in
+        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             guard let self else { return }
-            // An output-only change can invalidate the input engine, even with the same mic ID.
+            // Update labels for every device event. Only input changes affect capture.
             self.refresh()
-            if (0..<Int(count)).contains(where: {
-                addresses[$0].mSelector != kAudioHardwarePropertyDevices
-            }) { self.recoverMeter() }
         }
         hardwareListener = listener
         for sel in selectors {
@@ -124,12 +119,9 @@ final class AudioModel: ObservableObject {
         let newInRate = CA.sampleRate(newIn)
         let newOutRate = CA.sampleRate(newOut)
         let newInChannels = CA.channels(newIn, kAudioDevicePropertyScopeInput)
-        let newOutChannels = CA.channels(newOut, kAudioDevicePropertyScopeOutput)
-        let changed = inventoryChanged || newIn != inputID || newOut != outputID ||
-            newInRate != inRate || newOutRate != outRate ||
-            newInChannels != inputChannels || newOutChannels != outputChannels
+        let changed = recovery.observeInput(MeterInputRoute(id: newIn, uid: CA.uid(newIn),
+            sampleRate: newInRate, channels: newInChannels), now: now)
         inputChannels = newInChannels
-        outputChannels = newOutChannels
         outputID = newOut
         inputID = newIn
         outRate = newOutRate
@@ -162,11 +154,12 @@ final class AudioModel: ObservableObject {
         guard meterOn else { return }
         stopEngine()
         recovery.routeChanged(now: now)
-        meterStatus = "reconnecting"
+        meterStatus = recovery.isPaused ? "meter paused" : "reconnecting"
     }
 
     private func checkMeter() {
         guard meterOn, !sleeping else { return }
+        if recovery.isPaused { meterStatus = "meter paused"; return }
         let permission = AVCaptureDevice.authorizationStatus(for: .audio)
         guard permission == .authorized else {
             meterStatus = permission == .notDetermined ? "allow microphone" : "mic access needed"
@@ -188,7 +181,7 @@ final class AudioModel: ObservableObject {
         let health = samples.read()
         if health.lastBuffer.map({ now - $0 < 3 }) == true { meterStatus = "" }
         switch recovery.action(now: now, permitted: true, running: engine?.isRunning ?? false,
-                               lastBuffer: health.lastBuffer) {
+                               lastBuffer: health.lastBuffer, inputReady: inputID != 0 && inputChannels > 0 && inRate > 0) {
         case .none: break
         case .start: startEngine()
         case .recover:
@@ -196,6 +189,11 @@ final class AudioModel: ObservableObject {
             stopEngine()
             recovery.didFail(now: now)
             meterStatus = "reconnecting"
+        }
+        if recovery.isPaused {
+            stopEngine()
+            meterStatus = "meter paused"
+            NSLog("Audio Bubble meter: paused after repeated input failures; toggle off/on to retry")
         }
         if diagnostics && now - lastDiagnostic >= 15 {
             lastDiagnostic = now
@@ -215,39 +213,16 @@ final class AudioModel: ObservableObject {
         let id = CA.defaultDevice(input: true)
         guard id != 0, CA.channels(id, kAudioDevicePropertyScopeInput) > 0,
               CA.sampleRate(id) > 0 else { recovery.didFail(now: now); return }
-        let e = AVAudioEngine()
-        let node = e.inputNode
-        let hardwareFormat = node.outputFormat(forBus: 0)
-        guard hardwareFormat.channelCount > 0, hardwareFormat.sampleRate.isFinite, hardwareFormat.sampleRate > 0,
-              let layout = hardwareFormat.channelLayout ?? AVAudioChannelLayout(
-                layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | hardwareFormat.channelCount) else {
-            recovery.didFail(now: now)
-            return
-        }
-        let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: hardwareFormat.sampleRate,
-                                interleaved: false, channelLayout: layout)
+        let e = InputQueueCapture()
         let token = samples.reset()
-        let samples = self.samples
         engine = e
-        // Install before starting so a configuration event during startup is not lost.
-        engineObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange,
-                                                                 object: e, queue: nil) { [weak self, weak e] _ in
-            // Apple requires teardown outside the engine's internal notification callback.
-            DispatchQueue.main.async { [weak self, weak e] in
-                guard let self, let e, self.engine === e else { return }
-                self.recoverMeter()
-            }
-        }
-        node.installTap(onBus: 0, bufferSize: 1024, format: fmt) { buf, _ in
-            guard buf.frameLength > 0 else { return }
-            samples.accept(token: token, peak: MeterDSP.peak(buf), at: ProcessInfo.processInfo.systemUptime)
-        }
         do {
-            try e.start()
+            try e.start(uid: CA.uid(id), sampleRate: CA.sampleRate(id),
+                        channels: UInt32(CA.channels(id, kAudioDevicePropertyScopeInput)), samples: samples, token: token)
             recovery.didStart(now: now)
             meterTimer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.tickMeter() }
             RunLoop.main.add(meterTimer!, forMode: .common)
-            NSLog("Audio Bubble meter: started on %@", CA.name(id))
+            NSLog("Audio Bubble meter: input-only capture started")
         } catch {
             NSLog("Audio Bubble meter: start failed (%@); retrying", String(describing: error))
             stopEngine()
@@ -267,12 +242,7 @@ final class AudioModel: ObservableObject {
     private func stopEngine() {
         meterTimer?.invalidate(); meterTimer = nil
         samples.reset()
-        if let observer = engineObserver { NotificationCenter.default.removeObserver(observer) }
-        engineObserver = nil
-        if let e = engine {
-            e.stop()
-            e.inputNode.removeTap(onBus: 0)
-        }
+        engine?.stop()
         engine = nil
         micLevel = 0; micPeak = 0
     }
@@ -402,7 +372,7 @@ struct OverlayView: View {
                 current: model.inputID,
                 pick: model.pickInput,
                 iconTap: { model.meterOn.toggle() },
-                iconHelp: model.meterOn ? "Turn mic meter off" : "Turn mic meter on",
+                iconHelp: model.meterStatus == "meter paused" ? "Paused after repeated input changes. Turn the meter off and back on to retry." : (model.meterOn ? "Turn mic meter off" : "Turn mic meter on"),
                 bar: AnyView(LevelBar(value: model.micLevel, peak: model.meterOn ? model.micPeak : nil,
                                       tint: Color(red: 1.0, green: 0.62, blue: 0.30))
                     .opacity(model.meterOn ? 1 : 0.35))
